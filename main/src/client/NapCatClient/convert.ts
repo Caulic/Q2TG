@@ -7,6 +7,7 @@ import env from '../../models/env';
 import fs from 'fs';
 import { Readable } from 'node:stream';
 import { FaceElem } from '@icqqjs/icqq/lib/message/elements';
+import { forwardNodeRawMessage } from './compat';
 
 const createTempFile = (options: Parameters<typeof createTempFileBase>[0] = {}) => createTempFileBase({
   tmpdir: env.CACHE_DIR,
@@ -182,6 +183,6 @@ export const napCatForwardMultiple = (messages: WSSendReturn['get_forward_msg'][
   time: it.time,
   user_id: it.sender.user_id,
   seq: it.message_id,
-  raw_message: it.raw_message,
+  raw_message: forwardNodeRawMessage(it),
   message: ((it as any).content || (it as any).message).map(napCatReceiveToMessageElem),
 }));

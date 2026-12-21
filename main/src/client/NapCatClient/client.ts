@@ -5,6 +5,7 @@ import posthog from '../../models/posthog';
 import type { Receive, WSReceiveHandler, WSSendParam, WSSendReturn } from 'node-napcat-ts';
 import { NapCatFriend, NapCatGroup } from './entity';
 import { napCatReceiveToMessageElem } from './convert';
+import { normalizeFriendCategories } from './compat';
 import { NapCatFriendRequestEvent, NapCatGroupEvent, NapCatGroupInviteEvent } from './event';
 import type { ImageElem } from '@icqqjs/icqq';
 import ReconnectingWebSocket from 'reconnecting-websocket';
@@ -205,30 +206,9 @@ export class NapCatClient extends QQClient {
 
   public async getFriendsWithCluster(): Promise<{ name: string; friends: Friend[]; }[]> {
     const data = await this.callApi('get_friends_with_category');
-    if (data[0].buddyList === undefined) {
-      const categories = new Map<number, { name: string; friends: Friend[]; }>();
-      for (const _entry of data) {
-        const it = _entry as any;
-        let category = categories.get(it.categoryId);
-        if (!category) {
-          category = { name: it.categoryName || it.categroyName, friends: [] };
-          categories.set(it.categoryId, category);
-        }
-        category.friends.push(NapCatFriend.createExisted(this, {
-          nickname: it.nick || it.nickname,
-          uid: parseInt(it.uin),
-          remark: it.remark,
-        }));
-      }
-      return Array.from(categories.values());
-    }
-    return data.map(it => ({
-      name: it.categoryName || (it as any).categroyName, // typo in API
-      friends: it.buddyList.map(friend => NapCatFriend.createExisted(this, {
-        nickname: friend.nick,
-        uid: parseInt(friend.uin),
-        remark: friend.remark,
-      })),
+    return normalizeFriendCategories(data).map(category => ({
+      name: category.name,
+      friends: category.friends.map(friend => NapCatFriend.createExisted(this, friend)),
     }));
   }
 

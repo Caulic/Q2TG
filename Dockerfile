@@ -30,6 +30,7 @@ COPY main/tsconfig.json main/build.ts /app/main/
 COPY main/prisma /app/main/prisma
 COPY main/src /app/main/src
 RUN cd main && pnpm exec prisma generate
+RUN cd main && pnpm test
 RUN cd main && pnpm run build
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store,sharing=locked \
     --mount=type=secret,id=npmrc,target=/root/.npmrc \

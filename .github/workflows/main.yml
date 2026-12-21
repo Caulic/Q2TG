@@ -8,6 +8,9 @@ jobs:
   publish:
     name: Publish container image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       - name: Checkout
@@ -35,7 +38,7 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GPR_TOKEN }}
+          password: ${{ secrets.GPR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Build and push
         uses: docker/build-push-action@v5
@@ -52,4 +55,4 @@ jobs:
             "REF=${{ github.ref }}"
             "COMMIT=${{ github.sha }}"
           secrets: |
-            "npmrc=//npm.pkg.github.com/:_authToken=${{ secrets.GPR_TOKEN }}"
+            "npmrc=//npm.pkg.github.com/:_authToken=${{ secrets.GPR_TOKEN || secrets.GITHUB_TOKEN }}"
