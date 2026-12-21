@@ -9,6 +9,7 @@ import {
 } from '@icqqjs/icqq';
 import { Contactable } from '@icqqjs/icqq/lib/internal';
 import { fetchFile, getBigFaceUrl, getImageUrlByMd5, isContainsUrl } from '../utils/urls';
+import { buildForwardErrorReport } from '../utils/errorReport';
 import { ButtonLike, FileLike } from 'telegram/define';
 import { getLogger, Logger } from 'log4js';
 import helper from '../helpers/forwardHelper';
@@ -371,7 +372,7 @@ export default class ForwardService {
                 }));
               }
               else {
-                const file = await helper.downloadToCustomFile(url, !(message || messageHeader));
+                const file = await helper.downloadToCustomFile(url, !(message || messageHeader), undefined, tempFiles);
                 files.push(file);
                 if (file instanceof CustomFile && elem.type === 'image' && file.size > 10 * 1024 * 1024) {
                   this.log.info('强制使用文件发送');
@@ -416,7 +417,7 @@ export default class ForwardService {
                 }
                 this.log.info('正在发送媒体，长度', helper.hSize(elem.size));
                 try {
-                  const file = await helper.downloadToCustomFile(url, !(message || messageHeader), elem.name);
+                  const file = await helper.downloadToCustomFile(url, !(message || messageHeader), elem.name, tempFiles);
                   const type = await helper.fileTypeFromCustomFile(file);
                   if (file instanceof CustomFile && type.mime.startsWith('image/') && file.size > 10 * 1024 * 1024) {
                     this.log.info('强制使用文件发送');
@@ -702,11 +703,8 @@ export default class ForwardService {
         };
       }
       try {
-        pbUrl = await pastebin.upload(JSON.stringify({
-          error,
-          event,
-          messageToSend,
-        }));
+        // 不能直接 JSON.stringify：messageToSend.file 里可能是整段视频，event.chat 里带着 QQ 端连接
+        pbUrl = await pastebin.upload(buildForwardErrorReport({ error, event, messageToSend }));
         if (pbUrl)
           pbUrl += '.json';
         this.log.info('错误报告', pbUrl);

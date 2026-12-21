@@ -1,4 +1,5 @@
-import { fetchFile } from '../utils/urls';
+import { fetchFile, fetchFileOrSpill } from '../utils/urls';
+import { file as createTempFileBase, FileResult } from 'tmp-promise';
 import { CustomFile } from 'telegram/client/uploads';
 import { base64decode } from 'nodejs-base64';
 import { getLogger } from 'log4js';
@@ -41,9 +42,25 @@ const bufferOrPathCustomFile = (filename: string, bufferOrPath: Buffer | string)
 const headImageBlockMap = new Map<string, Promise<void>>();
 
 export default {
-  async downloadToCustomFile(url: string, allowWebp = false, filename?: string) {
+  // 传了 tempFiles 时，大文件会下载到临时文件并登记在里面，由调用方在发送完成后清理
+  async downloadToCustomFile(url: string, allowWebp = false, filename?: string, tempFiles?: FileResult[]) {
     // url 可以是一个本地路径
-    const file = /^https?:\/\//.test(url) ? await fetchFile(url) : url;
+    let file: Buffer | string = url;
+    if (/^https?:\/\//.test(url)) {
+      if (tempFiles) {
+        const downloaded = await fetchFileOrSpill(url, () => createTempFileBase({ tmpdir: env.CACHE_DIR }));
+        if ('file' in downloaded) {
+          tempFiles.push(downloaded.file);
+          file = downloaded.file.path;
+        }
+        else {
+          file = downloaded.buffer;
+        }
+      }
+      else {
+        file = await fetchFile(url);
+      }
+    }
     const isBuffer = Buffer.isBuffer(file);
     if (filename) {
       return bufferOrPathCustomFile(filename, file);

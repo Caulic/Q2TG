@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { Friend, Group } from '../client/QQClient';
 import * as https from 'node:https';
+import { downloadOrSpill, TempFile } from './spillDownload';
 
 export function getAvatarUrl(room: number | bigint | Friend | Group): string {
   if (!room) return '';
@@ -33,6 +34,14 @@ export async function fetchFile(url: string): Promise<Buffer> {
     httpsAgent,
   });
   return res.data;
+}
+
+// gramjs 只接受 20MB 以下的内存文件（更大的必须给路径），整段读进内存也会挤占宿主机内存
+export const MAX_IN_MEMORY_DOWNLOAD = 16 * 1024 * 1024;
+
+/** 小文件返回 Buffer，超过 MAX_IN_MEMORY_DOWNLOAD 的边下边写到 openTemp 给的临时文件里 */
+export function fetchFileOrSpill<T extends TempFile>(url: string, openTemp: () => Promise<T>) {
+  return downloadOrSpill(url, { limit: MAX_IN_MEMORY_DOWNLOAD, openTemp, httpsAgent });
 }
 
 export function getAvatar(room: number | Friend | Group) {
