@@ -147,6 +147,7 @@ export default class Instance {
             );
           },
           wsUrl: this.qq.wsUrl,
+          keepWaiting: true,
         });
         this.log.info('OICQ 登录完成');
       }

@@ -6,6 +6,7 @@ import type { Receive, WSReceiveHandler, WSSendParam, WSSendReturn } from 'node-
 import { NapCatFriend, NapCatGroup } from './entity';
 import { napCatReceiveToMessageElem } from './convert';
 import { normalizeFriendCategories } from './compat';
+import { waitForFirstOpen } from './connect';
 import { NapCatFriendRequestEvent, NapCatGroupEvent, NapCatGroupInviteEvent } from './event';
 import type { ImageElem } from '@icqqjs/icqq';
 import ReconnectingWebSocket from 'reconnecting-websocket';
@@ -13,6 +14,8 @@ import ReconnectingWebSocket from 'reconnecting-websocket';
 export interface CreateNapCatParams extends CreateQQClientParamsBase {
   type: 'napcat';
   wsUrl: string;
+  // QQ 端还没起来时一直等到连上，而不是报错。正常启动时用；设置向导不用，它需要把连接失败告诉用户
+  keepWaiting?: boolean;
 }
 
 export class NapCatClient extends QQClient {
@@ -28,19 +31,18 @@ export class NapCatClient extends QQClient {
 
   public static async create(params: CreateNapCatParams) {
     const instance = new this(params.id, params.wsUrl);
-    return new Promise<NapCatClient>((resolve, reject) => {
-      instance.ws.onopen = async () => {
+    await waitForFirstOpen(instance.ws, {
+      keepWaiting: !!params.keepWaiting,
+      onOpen: async () => {
         instance.logger.info('WS 连接成功');
-        instance.ws.onerror = null;
         await instance.refreshSelf();
-        resolve(instance);
-      };
-      instance.ws.onerror = (e) => {
+      },
+      onError: (e) => {
         instance.logger.error('WS 连接出错', e);
         posthog.capture('WS 连接出错', { error: e });
-        reject(e);
-      };
+      },
     });
+    return instance;
   }
 
   private readonly echoMap = new Map<string, { resolve: (result: any) => void; reject: (result: any) => void }>();
