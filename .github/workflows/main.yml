@@ -44,6 +44,7 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
+          file: Dockerfile.overlay
           push: ${{ github.actor != 'dependabot[bot]' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -54,5 +55,3 @@ jobs:
             "REPO=${{ github.repository }}"
             "REF=${{ github.ref }}"
             "COMMIT=${{ github.sha }}"
-          secrets: |
-            "npmrc=//npm.pkg.github.com/:_authToken=${{ secrets.GPR_TOKEN }}"

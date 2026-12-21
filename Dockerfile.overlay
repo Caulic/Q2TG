@@ -1,0 +1,58 @@
+# syntax=docker/dockerfile:1
+
+# Image build for this fork.
+#
+# The regular Dockerfile installs @icqqjs/icqq from GitHub Packages. That
+# package is private to the icqqjs organisation, so the install fails here
+# with 403 whatever token is used. This file builds on the upstream image
+# instead:
+#   - main's `dependencies` are not installed. Type checking resolves them
+#     from the copies the upstream image already ships in /app/node_modules;
+#   - main's `devDependencies` come from the public registry and are bundled
+#     into build/index.js, exactly as in the regular build;
+#   - the result is the upstream image with /app/build replaced.
+#
+# Not picked up from this repository: changes to main's `dependencies`, to
+# main/prisma, to ui/ and to docker-entrypoint.sh. The first two fail the
+# build below; all four need an UPSTREAM_IMAGE that already contains them.
+ARG UPSTREAM_IMAGE=ghcr.io/clansty/q2tg@sha256:85e8f3391e9e5380f30a9ecfeaccefa52f612c06a1a90375a962a0edf851d5d7
+
+FROM ${UPSTREAM_IMAGE} AS upstream
+
+FROM upstream AS build
+WORKDIR /work
+# Module lookup walks up to /node_modules, so imports of main's `dependencies`
+# resolve to the copies in the upstream image.
+RUN ln -s /app/node_modules /node_modules
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml .npmrc ./
+COPY patches ./patches
+COPY main/package.json ./main/
+COPY ui/package.json ./ui/
+COPY main/prisma/schema.prisma ./main/prisma/
+RUN node -e ' \
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b); \
+      const ours = require("/work/main/package.json").dependencies; \
+      const theirs = require("/app/package.json").dependencies; \
+      if (!same(ours, theirs)) { \
+        console.error("main/package.json dependencies differ from the upstream image:", { ours, theirs }); \
+        process.exit(1); \
+      }' \
+    && cmp /work/main/prisma/schema.prisma /app/schema.prisma
+# --dev leaves out main's `dependencies`, so nothing is fetched from GitHub
+# Packages. It also leaves out optional packages; the only ones in this tree are
+# esbuild's platform binaries, which esbuild's install script then fetches itself.
+RUN --mount=type=cache,id=pnpm-dev,target=/pnpm/store,sharing=locked \
+    pnpm install --frozen-lockfile --dev --filter q2tg-main --filter q2tg
+COPY main/tsconfig.json main/build.ts ./main/
+COPY main/src ./main/src
+RUN cd main && pnpm test
+RUN cd main && pnpm run build
+
+FROM upstream
+COPY --from=build /work/main/build /app/build
+ARG REPO
+ARG REF
+ARG COMMIT
+ENV REPO=$REPO
+ENV REF=$REF
+ENV COMMIT=$COMMIT
