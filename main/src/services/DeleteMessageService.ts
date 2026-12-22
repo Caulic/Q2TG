@@ -9,6 +9,7 @@ import forwardHelper from '../helpers/forwardHelper';
 import flags from '../constants/flags';
 import { MessageRecallEvent, Group, Friend } from '../client/QQClient';
 import posthog from '../models/posthog';
+import { announceQqRecall, pickRecalledMessage } from '../utils/qqRecall';
 
 export default class DeleteMessageService {
   private readonly log: Logger;
@@ -153,28 +154,19 @@ export default class DeleteMessageService {
   public async handleQqRecall(event: MessageRecallEvent, pair: Pair) {
     if (this.lock(`qq-${pair.qqRoomId}-${event.seq}`)) return;
     try {
-      const message = await db.message.findFirst({
+      const message = pickRecalledMessage(await db.message.findMany({
         where: {
           seq: event.seq,
           rand: event.rand,
           qqRoomId: pair.qqRoomId,
           instanceId: this.instance.id,
         },
-      });
+      }));
       if (!message) return;
       if (this.lock(`tg-${pair.tgId}-${message.tgMsgId}`)) return;
       if (message.ignoreDelete) return;
-      if ((pair.flags | this.instance.flags) & flags.DISABLE_DELETE_MESSAGE) {
-        await pair.tg.editMessages({
-          message: message.tgMsgId,
-          text: `<del>${message.tgMessageText}</del>\n<i>此消息已删除</i>`,
-          parseMode: 'html',
-        });
-      }
-      else {
-        await pair.tg.deleteMessages(message.tgMsgId);
-        // 有 lock 了，这里不需要删除数据库了
-      }
+      // TG 里的消息不删除，只在下面回复一句说明；数据库记录也留着，之后还能被引用
+      await announceQqRecall(pair.tg, message, !!((pair.flags | this.instance.flags) & flags.DISABLE_DELETE_MESSAGE));
     }
     catch (e) {
       posthog.capture('处理 QQ 消息撤回失败', { error: e });
