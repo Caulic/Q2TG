@@ -8,7 +8,8 @@ import {
   segment,
 } from '@icqqjs/icqq';
 import { Contactable } from '@icqqjs/icqq/lib/internal';
-import { fetchFile, getBigFaceUrl, getImageUrlByMd5, isContainsUrl } from '../utils/urls';
+import { fetchFile, fetchFileOrSpill, getBigFaceUrl, getImageUrlByMd5, isContainsUrl } from '../utils/urls';
+import { checkFlashPhoto, FLASH_PHOTO_PLACEHOLDER } from '../utils/flashPhoto';
 import { buildForwardErrorReport } from '../utils/errorReport';
 import { ButtonLike, FileLike } from 'telegram/define';
 import { getLogger, Logger } from 'log4js';
@@ -53,6 +54,7 @@ import path from 'path';
 import { fileTypeFromBuffer, fileTypeFromFile, FileTypeResult } from 'file-type';
 
 const NOT_CHAINABLE_ELEMENTS = ['flash', 'record', 'video', 'location', 'share', 'json', 'xml', 'poke'];
+const FLASH_PHOTO_CAPTION = '<i>[闪照]</i>';
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/apng', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff', 'image/x-icon', 'image/avif', 'image/heic', 'image/heif'];
 
 const createTempFile = (options: Parameters<typeof createTempFileBase>[0] = {}) => createTempFileBase({
@@ -150,7 +152,8 @@ export default class ForwardService {
         buttons: ButtonLike[] = [],
         replyTo = 0,
         forceDocument = false,
-        isContainAtOrChannelFace = false;
+        isContainAtOrChannelFace = false,
+        isFlashPhoto = false;
       let messageHeader = '', messageHeaderWithLink = '', sender = '';
       if (!event.dm) {
         // 产生头部，这和工作模式没有关系
@@ -259,7 +262,7 @@ export default class ForwardService {
       ;
       messageElemLoop: for (let elem of chain) {
         if (elem.type === 'flash' && (pair.flags | this.instance.flags) & flags.DISABLE_FLASH_PIC) {
-          message += '<i>[闪照]</i>';
+          message += FLASH_PHOTO_CAPTION;
           elem = {
             ...elem,
             type: 'image',
@@ -389,11 +392,16 @@ export default class ForwardService {
             }
             break;
           case 'flash': {
-            message += `[<i>闪照<i>]\n${this.instance.workMode === 'group' ? '每人' : ''}只能查看一次`;
-            const dbEntry = await db.flashPhoto.create({
-              data: { photoMd5: (elem.file as string).substring(0, 32) },
-            });
-            buttons.push(Button.url('📸查看', `https://t.me/${this.tgBot.me.username}?start=flash-${dbEntry.id}`));
+            // 当作带遮罩的普通图片发送：点一下才显示，不限次数，也不会自毁
+            try {
+              files.push(await this.uploadFlashPhoto((elem.file as string).substring(0, 32), pair, tempFiles));
+              message += FLASH_PHOTO_CAPTION;
+              isFlashPhoto = true;
+            }
+            catch (e) {
+              this.log.error('获取闪照失败，转发占位文字', e);
+              message += FLASH_PHOTO_PLACEHOLDER;
+            }
             break;
           }
           case 'file': {
@@ -665,6 +673,13 @@ export default class ForwardService {
           delete messageToSend.file;
           tgMessage = await pair.tg.sendMessage(messageToSend);
         }
+        else if (isFlashPhoto) {
+          // 不走下面的通用失败流程：那里会把带图片地址的报告传到公开的 Pastebin
+          this.log.error('发送闪照失败，转发占位文字', e);
+          delete messageToSend.file;
+          messageToSend.message = message.replace(FLASH_PHOTO_CAPTION, FLASH_PHOTO_PLACEHOLDER);
+          tgMessage = await pair.tg.sendMessage(messageToSend);
+        }
         else throw e;
       }
 
@@ -726,6 +741,22 @@ export default class ForwardService {
     finally {
       tempFiles.forEach(it => it.cleanup());
     }
+  }
+
+  private async uploadFlashPhoto(md5: string, pair: Pair, tempFiles: FileResult[]) {
+    const downloaded = await fetchFileOrSpill(getImageUrlByMd5(md5), () => createTempFile());
+    if ('file' in downloaded) {
+      tempFiles.push(downloaded.file);
+      throw new Error('闪照太大，不能作为 Telegram 图片发送');
+    }
+    const photo = checkFlashPhoto(downloaded.buffer, md5);
+    return new Api.InputMediaUploadedPhoto({
+      file: await pair.tg.parent.uploadFile({
+        file: new CustomFile('photo.jpg', photo.length, '', photo),
+        workers: 2,
+      }),
+      spoiler: true,
+    });
   }
 
   public async forwardFromTelegram(message: Api.Message, pair: Pair): Promise<Array<QQMessageSent>> {

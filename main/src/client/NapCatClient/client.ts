@@ -2,13 +2,15 @@ import { CreateQQClientParamsBase, Friend, FriendIncreaseEvent, Group, GroupMemb
 import random from '../../utils/random';
 import { getLogger, Logger } from 'log4js';
 import posthog from '../../models/posthog';
+import { getImageUrlByMd5 } from '../../utils/urls';
 import type { Receive, WSReceiveHandler, WSSendParam, WSSendReturn } from 'node-napcat-ts';
 import { NapCatFriend, NapCatGroup } from './entity';
 import { napCatReceiveToMessageElem } from './convert';
 import { normalizeFriendCategories } from './compat';
 import { waitForFirstOpen } from './connect';
+import { isFlashPlaceholder, resolveFlashPhoto } from './flashPhoto';
 import { NapCatFriendRequestEvent, NapCatGroupEvent, NapCatGroupInviteEvent } from './event';
-import type { ImageElem } from '@icqqjs/icqq';
+import type { FlashElem, ImageElem } from '@icqqjs/icqq';
 import ReconnectingWebSocket from 'reconnecting-websocket';
 
 export interface CreateNapCatParams extends CreateQQClientParamsBase {
@@ -116,10 +118,12 @@ export class NapCatClient extends QQClient {
       message.splice(message.indexOf(replyNode), 1);
     }
     const replyMessage = replyNode ? await this.getMessage(replyNode.data.id) : undefined;
+    // 群里的闪照没有样本可以验证，所以只处理私聊
+    const flashPhoto = data.message_type === 'private' && isFlashPlaceholder(message) ? await this.getFlashPhoto(data) : undefined;
     const event = new MessageEvent(
       { id: data.sender.user_id, card: data.sender.card, nickname: data.sender.nickname, name: data.sender.card || data.sender.nickname },
       chat,
-      message.map(napCatReceiveToMessageElem),
+      flashPhoto ? [flashPhoto] : message.map(napCatReceiveToMessageElem),
       data.message_id,
       0, 0,
       data.time,
@@ -137,6 +141,22 @@ export class NapCatClient extends QQClient {
       if (await handler(event)) {
         break;
       }
+    }
+  }
+
+  /** 占位文字背后的闪照；不能确定是同一条消息时返回 undefined，照旧转发占位文字 */
+  private async getFlashPhoto(data: WSReceiveHandler['message']): Promise<FlashElem | undefined> {
+    try {
+      const md5 = await resolveFlashPhoto(
+        // LLBot 的调试接口，不在 OneBot 的类型定义里
+        (apiClass, method, args) => this.callApi('llonebot_debug' as any, { apiClass, method, args } as any),
+        { message_id: data.message_id, message_seq: data.message_seq },
+      );
+      return { type: 'flash', file: md5, url: getImageUrlByMd5(md5) };
+    }
+    catch (e) {
+      this.logger.warn('无法取得闪照，转发占位文字', e);
+      return undefined;
     }
   }
 
