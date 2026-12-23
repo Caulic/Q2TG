@@ -10,6 +10,7 @@ import {
 import { Contactable } from '@icqqjs/icqq/lib/internal';
 import { fetchFile, fetchFileOrSpill, getBigFaceUrl, getImageUrlByMd5, isContainsUrl } from '../utils/urls';
 import { checkFlashPhoto, FLASH_PHOTO_PLACEHOLDER } from '../utils/flashPhoto';
+import { describeError, transferFile } from '../utils/tgFile';
 import { buildForwardErrorReport } from '../utils/errorReport';
 import { ButtonLike, FileLike } from 'telegram/define';
 import { getLogger, Logger } from 'log4js';
@@ -143,6 +144,7 @@ export default class ForwardService {
   }
 
   private crhPlayerInfo = new Map<Pair, CrhPlayerInfo>();
+  private readonly uploadingFiles = new Set<string>();
 
   public async forwardFromQq(event: MessageEvent, pair: Pair) {
     const tempFiles: FileResult[] = [], messageToSend: SendMessageParams = {};
@@ -759,6 +761,38 @@ export default class ForwardService {
     });
   }
 
+  /** 把 TG 的文件发到 QQ，返回是否发送成功；进度和失败原因只显示在 TG 里 */
+  private async sendFileToQq(message: Api.Message, pair: Pair, file: Api.Document, name: string) {
+    // 上传完才会有数据库记录，在那之前消息如果被编辑，不能再发一遍
+    const key = `${pair.tgId}-${message.id}`;
+    if (this.uploadingFiles.has(key)) return false;
+    this.uploadingFiles.add(key);
+    try {
+      return await transferFile({
+        size: file.size.toJSNumber(),
+        limit: (pair.flags | this.instance.flags) & flags.ALWAYS_FORWARD_TG_FILE ? Infinity : 50 * 1024 * 1024,
+        showProgress: !env.DISABLE_FILE_UPLOAD_TIP,
+        notify: async (html, silent) => {
+          const notice = await pair.tg.sendMessage({ message: html, replyTo: message.id, silent });
+          return {
+            edit: text => notice.edit({ text }),
+            delete: () => notice.delete({ revoke: true }),
+          };
+        },
+        openTemp: () => createTempFile(),
+        download: path => message.downloadMedia({ outputFile: path }) as Promise<unknown>,
+        upload: path => 'gid' in pair.qq ? pair.qq.fs.upload(path, '/', name) : pair.qq.sendFile(path, name),
+        onError: e => {
+          this.log.error('从 TG 到 QQ 发送文件时遇到问题', e);
+          posthog.capture('从 TG 到 QQ 发送文件时遇到问题', { error: e });
+        },
+      });
+    }
+    finally {
+      this.uploadingFiles.delete(key);
+    }
+  }
+
   public async forwardFromTelegram(message: Api.Message, pair: Pair): Promise<Array<QQMessageSent>> {
     try {
       const tempFiles: FileResult[] = [];
@@ -910,36 +944,19 @@ export default class ForwardService {
         const file = message.media.document;
         const fileNameAttribute =
           file.attributes.find(attribute => attribute instanceof Api.DocumentAttributeFilename) as Api.DocumentAttributeFilename;
-        useText(`文件：${fileNameAttribute ? fileNameAttribute.fileName : ''}\n` +
-          `类型：${file.mimeType}\n` +
-          `大小：${file.size}`);
-        if (file.size.leq(50 * 1024 * 1024) || (pair.flags | this.instance.flags) & flags.ALWAYS_FORWARD_TG_FILE) {
-          useText('\n');
-          const file = await createTempFile();
-          tempFiles.push(file);
-          useText('文件正在上传中…');
-          if ('gid' in pair.qq) {
-            await message.downloadMedia({ outputFile: file.path });
-            pair.qq.fs.upload(file.path, '/',
-              fileNameAttribute ? fileNameAttribute.fileName : 'file')
-              .catch(err => {
-                message.reply({ message: `上传失败：\n${err.message}` });
-                posthog.capture('上传群文件失败', { error: err });
-              })
-              .finally(() => file.cleanup());
-          }
-          else {
-            await message.downloadMedia({ outputFile: file.path });
-            pair.qq.sendFile(file.path, fileNameAttribute ? fileNameAttribute.fileName : 'file')
-              .catch(err => {
-                message.reply({ message: `上传失败：\n${err.message}` });
-                posthog.capture('上传好友文件失败', { error: err });
-              });
-          }
-        }
+        // 说明和提示只发在 TG 里：发到 QQ 的话，看到的是对方
+        if (!await this.sendFileToQq(message, pair, file, fileNameAttribute?.fileName || 'file')) return [];
         brief += '[文件]';
-        if (env.DISABLE_FILE_UPLOAD_TIP) {
-          chain = [];
+        if (!message.message) {
+          // QQ 端不返回文件消息的编号，但还是要留一条记录，不然这条消息一有变动就会被当成新消息，把文件再发一遍
+          return [{
+            message_id: '',
+            seq: 0,
+            rand: 0,
+            time: Math.floor(Date.now() / 1000),
+            brief,
+            senderId: this.oicq.uin,
+          }];
         }
       }
 
@@ -1142,9 +1159,11 @@ export default class ForwardService {
       this.log.error('从 TG 到 QQ 的消息转发失败', e);
       posthog.capture('从 TG 到 QQ 的消息转发失败', { error: e });
       try {
-        await message.reply({
-          message: `<i>转发失败：${e.message}</i>`,
-          buttons: (e.message === '签名api异常' && this.restartSignCallbackHandle) ?
+        // 不能用 message.reply：其他机器人的消息是用户账号收到的，用它回复就成了用户发的消息，会被转发给对方
+        await pair.tg.sendMessage({
+          replyTo: message.id,
+          message: `<i>转发失败：${helper.htmlEscape(describeError(e))}</i>`,
+          buttons: (e?.message === '签名api异常' && this.restartSignCallbackHandle) ?
             Button.inline('重启签名服务', this.restartSignCallbackHandle) :
             undefined,
         });
